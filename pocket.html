@@ -73,6 +73,23 @@ nav{gap:5px}
 .play{width:49px;height:49px;min-height:49px;border-radius:50%;border:1px solid #ffde99;background:linear-gradient(147deg,#ffdb93,#ffad76);color:#321f2a;box-shadow:0 3px 19px #ffae6736}
 .play i{width:22px;height:22px}
 .play:hover,.gold:hover{filter:brightness(1.09)}
+#play[aria-busy=true]{cursor:progress}
+#play[aria-busy=true] i{width:20px;height:20px;border:3px solid #61334144;border-top-color:#532939;border-right-color:#532939;border-radius:50%;animation:roll .85s linear infinite}
+#musicIssue,#restoreMusic{position:absolute;z-index:5;display:flex;align-items:center;gap:10px;padding:6px 10px 6px 16px;border-radius:16px;background:#131b35f5;color:#fff0d4;box-shadow:0 3px 18px #10162c55;border:1px solid #ffdc9454;font-size:14px}
+#musicIssue{left:50%;top:6%;transform:translateX(-50%);width:max-content;max-width:96%;flex-wrap:wrap;justify-content:center;text-align:center}
+#musicIssue .row{gap:6px;flex-wrap:nowrap}
+#musicIssue button,#restoreMusic{min-height:32px;padding:5px 10px;font-size:13px}
+#musicIssue .bare{color:#c9d8f3}
+#restoreMusic{left:2%;top:4%;gap:6px;color:#ffda92}
+#restoreMusic i{height:15px;width:15px}
+#restoreMusic:hover{border-color:#ffce7e}
+#stage.casting #musicIssue{top:35%}
+body.scenic #restoreMusic,body.editing #restoreMusic,#stage.casting #restoreMusic{display:none}
+@media(max-width:710px),(max-height:510px){
+  #musicIssue{gap:5px;font-size:12px;padding:6px 9px;border-radius:12px}
+  #musicIssue button,#restoreMusic{font-size:12px;padding:4px 8px;min-height:29px}
+  #musicIssue .row{gap:4px}
+}
 .tools{gap:12px;justify-self:end}
 .vol{gap:3px}
 input[type=range]{display:block;width:100%;height:20px;background:none;appearance:none;cursor:pointer;outline-offset:1px;min-width:0;padding:0;margin:0;border-radius:4px;--level:0%;--ht:4px}
@@ -396,7 +413,7 @@ i[data-i] svg{width:100%;height:100%}
 }
 @media(max-width:675px) and (max-height:510px) and (orientation:landscape){
   body:not(.scenic):not(.editing) main{grid-template-columns:44px minmax(0,1fr) 50px;gap:4px}
-  body:not(.editing) .menu span,#mute{display:none}
+  body:not(.editing) .menu span{display:none}
   #seasons button{min-height:23px;height:24px}
   .footend .bare{min-height:29px}
   .label strong{font-size:13px}
@@ -668,6 +685,16 @@ i[data-i] svg{width:100%;height:100%}
   <div id="picker" hidden></div>
   <div id="castInfo" hidden><i data-i="fish"></i><span role="status"></span><button class="icon" id="windUp" title="收竿" aria-label="收竿"><i data-i="x"></i></button></div>
   <div id="lift" hidden><button class="gold" id="catch">收线</button></div>
+  <div id="musicIssue" hidden>
+   <span id="musicMessage" role="status" aria-live="polite"></span>
+   <div class="row">
+    <button id="retryMusic" class="outline" hidden>重试</button>
+    <button id="fallbackMusic" class="gold" hidden>先听八音盒</button>
+    <button id="skipLocal" class="gold" hidden>下一首</button>
+    <button id="cancelLoad" class="bare">取消</button>
+   </div>
+  </div>
+  <button id="restoreMusic" hidden><i data-i="antenna"></i>切回原声</button>
   <button id="backstage" class="icon" title="显示控制台" hidden><i data-i="shrink"></i></button>
  </div>
  <div id="dock">
@@ -6897,8 +6924,10 @@ document.onfullscreenchange=()=>{$('fullscreen').innerHTML=svg(document.fullscre
 
 
 /* Sound stays local unless the listener explicitly opens a NetEase player. */
-const native=$('speaker'),seek=$('seek'),vol=$('volume'),tiny=POCKET?new TinyNight():null
-let player=native
+const native=$('speaker'),seek=$('seek'),vol=$('volume'),tiny=window.TinyNight?new TinyNight():null
+const canSwitchMix=!!tiny&&!POCKET
+let player=native,useTiny=POCKET
+let playAttempt=0,musicStatus='',slowTimer=0,loadTimer=0
 let album=null,albumFile='',srcMode='album',current=0,personal=[],localIdx=0,localURL='',pendingAt=state.last,scrubbing=false,cloudID=null,lastGain=state.volume||.56,skyClock=state.last,lastSaved=0
 const duration=TRACKS.titles.length*300, names=TRACKS.titles
 function position(){return srcMode==='album'?(pendingAt??(player.currentTime||0)):state.last}
@@ -6910,6 +6939,7 @@ function changeVolume(v,remember=true){
   vol.value=round(state.volume*100);rangePaint(vol);player.volume=state.volume
   $('mute').replaceChildren(icon(state.volume?'volume':'silent'))
   $('mute').title=state.volume?'静音':'取消静音'
+  $('mute').setAttribute('aria-label',$('mute').title)
   if(mixBus)mixBus.gain.value=state.sound?state.volume*.38:0
   if(remember)save()
 }
@@ -6920,7 +6950,7 @@ function labels(){
   const old=current
   current=clamp(floor(position()/300),0,names.length-1)
   $('songTitle').textContent=isLocal()?(personal[localIdx]?.name.replace(/\.[^.]+$/,'')||'本地音乐'):names[current]
-  $('songDetail').textContent=isLocal()?pad(localIdx+1)+' / '+pad(personal.length)+' · 本地音乐':pad(current+1)+' / 24 · '+TRACKS.chapters[floor(current/4)][0]
+  $('songDetail').textContent=isLocal()?pad(localIdx+1)+' / '+pad(personal.length)+' · 本地音乐':pad(current+1)+' / 24 · '+(useTiny&&!POCKET?'八音盒':TRACKS.chapters[floor(current/4)][0])
   if(srcMode==='cloud')return
   const end=isLocal()?(Number.isFinite(player.duration)?player.duration:0):300
   seek.max=end||300
@@ -6930,13 +6960,37 @@ function labels(){
   $('endTime').textContent=fmt(end)
   rangePaint(seek)
   if(playing&&old!==current)mediaInfo()
-  if(!player.paused&&panelKind==='playlist')paper.querySelectorAll('[data-index]').forEach(b=>b.setAttribute('aria-current',Number(b.dataset.index)===(isLocal()?localIdx:current)?'true':'false'))
+  if(panelKind==='playlist'||panelKind==='sources'){
+    for(const b of paper.querySelectorAll('.songRow,.localRow')){
+      const selected=b.classList.contains('localRow')?isLocal()&&+b.dataset.index===localIdx:srcMode==='album'&&+b.dataset.index===current
+      b.setAttribute('aria-current',String(selected))
+    }
+  }
+}
+function loadingMusic(){return musicStatus==='loading'||musicStatus==='slow'}
+function transport(){
+  const busy=loadingMusic(),failed=musicStatus==='error',button=$('play')
+  button.setAttribute('aria-busy',String(busy))
+  button.title=busy?'音乐加载中':failed?'重试播放':playing?'暂停':'播放'
+  button.setAttribute('aria-label',button.title)
+  button.replaceChildren(busy?el('i'):icon(playing?'pause':'play'))
+  $('restoreMusic').hidden=!canSwitchMix||srcMode!=='album'||!useTiny||!!musicStatus
+}
+function musicFeedback(status='',message=''){
+  musicStatus=status
+  if(!loadingMusic()){clearTimeout(slowTimer);clearTimeout(loadTimer)}
+  const offer=status==='slow'||status==='error'
+  $('musicIssue').hidden=!status
+  $('musicMessage').textContent=message
+  $('retryMusic').hidden=!offer
+  $('fallbackMusic').hidden=!offer||!canSwitchMix||srcMode!=='album'||useTiny
+  $('skipLocal').hidden=!offer||!isLocal()||personal.length<2
+  $('cancelLoad').textContent=loadingMusic()?'取消':'关闭'
+  transport()
 }
 function indicator(on){
   playing=on;document.body.classList.toggle('playing',on)
-  $('play').replaceChildren(icon(on?'pause':'play'))
-  $('play').title=on?'暂停':'播放'
-  $('play').setAttribute('aria-label',$('play').title)
+  transport()
   labels()
   if(on||srcMode==='cloud')mediaInfo()
 }
@@ -6960,21 +7014,22 @@ function audioData(){
 }
 function setAlbum(at){
   if(srcMode==='cloud')clearCloud()
-  player.pause()
+  resetPlayback()
   if(isLocal()&&localURL){URL.revokeObjectURL(localURL);localURL=''}
   srcMode='album';pendingAt=clamp(at,0,duration-.03)
   try{
-    if(tiny){
+    if(useTiny){
       if(player!==tiny){player=tiny;native.removeAttribute('src');native.load()}
       player.volume=state.volume;player.currentTime=pendingAt;pendingAt=null
-      labels();return true
+      indicator(false);return true
     }
+    player=native;player.volume=state.volume
     const dest=audioData()
-    if(player.src!==dest){player.src=dest;player.load()}
+    if(player.src!==dest||player.error){player.src=dest;player.load()}
     if(player.readyState>=1){player.currentTime=pendingAt;pendingAt=null}
-    labels()
+    indicator(false)
     return true
-  }catch{toast('音轨未能载入。可以点「换台」选本地音乐。');return false}
+  }catch{playbackFailed();return false}
 }
 function rememberTime(){
   if(srcMode==='album'){
@@ -6984,16 +7039,73 @@ function rememberTime(){
   }
   save()
 }
+// A new request invalidates late promises from the preceding track or player.
+function resetPlayback(){
+  playAttempt++
+  musicFeedback()
+  player.pause()
+}
+function stopLoading(){
+  const at=position()
+  resetPlayback()
+  if(srcMode==='album'&&player===native){
+    pendingAt=at
+    native.removeAttribute('src');native.load()
+  }
+  indicator(false)
+  rememberTime()
+}
+function playbackFailed(error){
+  if(srcMode==='cloud'||musicStatus==='error')return
+  stopLoading()
+  let msg=isLocal()?'这首歌打不开，请换一首或重试。':useTiny?'八音盒未能启动，请重试。':'原声加载失败，请重试。'
+  if(canSwitchMix&&srcMode==='album'&&useTiny)msg='八音盒未能启动，关闭提示后可切回原声。'
+  if(error?.name==='NotAllowedError')msg='浏览器未允许播放，请点重试。'
+  musicFeedback('error',msg)
+}
+function startWaiting(){
+  if(loadingMusic())return
+  const track=isLocal()?'本地音乐':useTiny?'八音盒':'原声'
+  musicFeedback('loading','正在加载'+track+'…')
+  slowTimer=setTimeout(()=>musicFeedback('slow',track+'加载较慢'),3000)
+  loadTimer=setTimeout(()=>playbackFailed(),20000)
+}
 function begin(){
   if(srcMode==='cloud'){$('cloud').hidden=false;return}
-  if(srcMode==='album'&&((player!==tiny&&!player.src)||player.ended)){if(!setAlbum(player.ended?0:state.last))return}
-  const request=player.play()
-  if(request)request.catch(e=>{if(e.name!=='AbortError')toast('这段声音暂时播不了，试试换一首。')})
+  if(loadingMusic()||auditionStop)return
+  if(srcMode==='album'&&((player===native&&(!native.src||native.error))||player.ended)){
+    if(!setAlbum(player.ended?0:position()))return
+  }else if(isLocal()&&native.error){goLocal(localIdx,false)}
+  if(!player.paused&&playing)return
+  const attempt=++playAttempt
+  $('toast').classList.remove('visible')
+  startWaiting()
+  const failed=e=>{
+    if(attempt===playAttempt&&e.name!=='AbortError')playbackFailed(e)
+  }
+  try{
+    player.volume=state.volume*(until?clamp((until-Date.now())/12000):1)
+    player.play()?.catch(failed)
+  }catch(error){failed(error)}
 }
 function toggle(){
   if(srcMode==='cloud'){$('cloud').hidden=!$('cloud').hidden;return}
-  if(player.paused)begin();else player.pause()
+  if(loadingMusic())return
+  if(player.paused||musicStatus==='error')begin();else player.pause()
 }
+function switchMix(value){
+  const at=position()
+  useTiny=value
+  if(setAlbum(at))begin()
+}
+$('cancelLoad').onclick=()=>{if(loadingMusic())stopLoading();else musicFeedback()}
+$('retryMusic').onclick=()=>{
+  if(isLocal()){goLocal(localIdx);return}
+  stopLoading();begin()
+}
+$('fallbackMusic').onclick=()=>switchMix(true)
+$('restoreMusic').onclick=()=>switchMix(false)
+$('skipLocal').onclick=()=>step(1)
 function goAlbum(idx,at=0,playIt=true){
   idx=mod(idx,names.length)
   let here=idx*300+clamp(at,0,299.99)
@@ -7004,37 +7116,50 @@ function goAlbum(idx,at=0,playIt=true){
 function goLocal(i,andPlay=true){
   if(!personal.length)return
   rememberTime();if(srcMode==='cloud')clearCloud()
-  player.pause();player=native;player.volume=state.volume;srcMode='local';localIdx=mod(i,personal.length)
+  resetPlayback();player=native;player.volume=state.volume;srcMode='local';localIdx=mod(i,personal.length)
   if(localURL)URL.revokeObjectURL(localURL)
   localURL=URL.createObjectURL(personal[localIdx]);player.src=localURL;player.load()
-  labels();if(andPlay)begin()
+  indicator(false);if(andPlay)begin()
 }
 function step(n){if(srcMode==='cloud')return;if(isLocal())goLocal(localIdx+n);else goAlbum(current+n)}
 $('play').onclick=toggle
 $('prev').onclick=()=>step(-1)
 $('next').onclick=()=>step(1)
-player.onloadedmetadata=()=>{
+native.onloadedmetadata=()=>{
+  if(player!==native||srcMode==='cloud'||native.readyState<1)return
   if(srcMode==='album'&&pendingAt!=null){player.currentTime=pendingAt;pendingAt=null}
   labels()
 }
-player.onplaying=()=>indicator(true)
-player.onpause=()=>{if(srcMode!=='cloud')indicator(false);rememberTime()}
-player.ontimeupdate=()=>{
+native.onwaiting=()=>{
+  if(player===native&&srcMode!=='cloud'&&!native.paused&&!native.error&&native.readyState<3)startWaiting()
+}
+native.onplaying=()=>{
+  if(player.paused||player.error||srcMode==='cloud')return
+  musicFeedback();indicator(true)
+}
+native.onpause=()=>{
+  if(!player.paused||srcMode==='cloud')return
+  if(loadingMusic())musicFeedback()
+  indicator(false);rememberTime()
+}
+native.ontimeupdate=()=>{
+  if(srcMode==='cloud')return
   if(!scrubbing)labels()
   if(performance.now()-lastSaved>6000){rememberTime();lastSaved=performance.now()}
 }
-player.onended=()=>{
+native.onended=()=>{
+  if(!player.ended)return
   if(srcMode==='album'){
     state.last=0;save()
     if(state.loop)goAlbum(0);else{setAlbum(0);toast('接班的船靠岸了。橘子在值班簿上按了一个爪印。',7000)}
   }else if(isLocal()&&(localIdx<personal.length-1||state.loop))goLocal(localIdx+1)
 }
-player.onerror=()=>{if(player.getAttribute('src')&&srcMode!=='cloud'){indicator(false);toast('这段声音在当前浏览器里打不开。换台试试其他音乐吧。')}}
+native.onerror=()=>{if(player===native&&native.getAttribute('src')&&native.error)playbackFailed(native.error)}
 if(tiny){
-  for(const k of ['onplaying','onpause','ontimeupdate','onended','onloadedmetadata','onerror']){
+  for(const k of ['onplaying','onpause','ontimeupdate','onended']){
     const fn=native[k]
     native[k]=()=>{if(player===native)fn()}
-    if(k!=='onerror'&&k!=='onloadedmetadata')tiny[k]=()=>{if(player===tiny)fn()}
+    tiny[k]=()=>{if(player===tiny)fn()}
   }
 }
 seek.oninput=()=>{scrubbing=true;$('startTime').textContent=fmt(Number(seek.value));rangePaint(seek)}
@@ -7063,7 +7188,7 @@ function albumList(){
   const t=position()
   let sub=btn(state.loop?'循环已开':'整晚循环',()=>{state.loop=!state.loop;save();albumList()},'chip',state.loop?'check':'undo')
   pressed(sub,state.loop)
-  let info=between(note((POCKET?'八音盒版':'小满岛')+' · 24 首 · 每首 5 分钟'),sub)
+  let info=between(note((useTiny?'八音盒版':'小满岛')+' · 24 首 · 每首 5 分钟'),sub)
   paper.append(info)
   if(onSite)paper.append(row(otherEdition()))
   if(!POCKET)paper.append(row(btn('保存两小时 MP3',()=>{audioData();download(album,'晚潮电台 · 口袋版.mp3')},'outline','save'),btn('保存唱片封面',()=>coverPic(floor(current/4)).toBlob(blob=>{if(blob)download(blob,'晚潮电台·'+TRACKS.chapters[floor(current/4)][0]+'.png')}),'bare','camera')))
@@ -7075,7 +7200,7 @@ function albumList(){
     for(let i=j*4;i<j*4+4;i++){
       let s=btn('',()=>{close();goAlbum(i)},'songRow')
       s.dataset.index=i;s.setAttribute('aria-current',srcMode==='album'&&current===i?'true':'false')
-      s.append(el('span','num muted',pad(i+1)),el('span','',names[i]),el('span','num','05:00'),icon(i===current&&playing?'antenna':'play'))
+      s.append(el('span','num muted',pad(i+1)),el('span','',names[i]),el('span','num','05:00'),icon(srcMode==='album'&&i===current&&playing?'antenna':'play'))
       group.append(s)
     }
     paper.append(group)
@@ -7110,7 +7235,7 @@ function clearCloud(){
   indicator(false)
 }
 function connectNet(track){
-  rememberTime();player.pause()
+  rememberTime();resetPlayback()
   player=native;player.volume=state.volume
   if(localURL){URL.revokeObjectURL(localURL);localURL=''}
   player.removeAttribute('src');player.load()
@@ -9085,7 +9210,7 @@ function followSound(dt){
   const k=floor(position()*10)
   if(k!==dialFrame){
     dialFrame=k
-    dialBits=tiny?tiny.spectrum():(k>=0&&4*k+4<=METERS.byteLength?METERS.getUint32(4*k,true):0)
+    dialBits=player===tiny?tiny.spectrum():(k>=0&&4*k+4<=METERS.byteLength?METERS.getUint32(4*k,true):0)
   }
   for(let j=0;j<15;j++){
     const v=j===14?(dialBits>>>28)/15:((dialBits>>>(2*j))&3)/3
@@ -9141,7 +9266,7 @@ document.addEventListener('keydown',e=>{
 requestAnimationFrame(redraw)
 window.addEventListener('DOMContentLoaded',()=>{
   if(incomingPost())return
-  if(state.visits===1)setTimeout(()=>{if(!editing&&!playing&&!panel.open&&!fishing&&!landing)toast('按播放开始夜航。也可以先摸摸橘子。',4200)},750)
+  if(state.visits===1)setTimeout(()=>{if(!editing&&!playing&&!panel.open&&!fishing&&!landing&&!playAttempt)toast('按播放开始夜航。也可以先摸摸橘子。',4200)},750)
 })
 })()
 
